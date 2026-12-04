@@ -5,6 +5,101 @@ A remote MCP server that wraps the YouTube Data API v3, for use as a **Custom Co
 > **Setting this up on a new machine, or handing it to an AI agent?** Give it [`AGENT-SETUP.md`](AGENT-SETUP.md): a
 > step-by-step guide with rules, verification and troubleshooting. `npm run verify` checks that a running server works.
 
+## How it works, end to end
+
+There are three ways to use the same code: ask Claude through the **connector** (A), run a **local digest CLI** (B), or
+download a **whole channel's transcripts into Word files** (C). All three share the library code in `src/lib/`.
+
+### The pieces and where each one runs
+
+| Piece | Runs on | Job |
+|---|---|---|
+| Claude (claude.ai / Desktop / Cowork) | Anthropic's cloud | Understands your request, decides which tools to call, writes the summaries |
+| ngrok tunnel | ngrok's edge, forwarding to your PC | Gives your local server a public HTTPS address (`https://<your-domain>/mcp`) |
+| This server (`src/`) | **Your computer**, port 8080 | Exposes the YouTube tools over MCP; the only place your API key lives |
+| YouTube Data API v3 | Google | Search, video stats, channel uploads (uses your daily quota) |
+| YouTube caption endpoint (unofficial) | YouTube | Transcript text, no key and no quota; works from home IPs, blocked from cloud IPs |
+
+The server runs on your own machine on purpose: transcripts only work reliably from a residential IP (see the
+limitation below), and the API key never leaves your computer.
+
+### A. Asking Claude through the connector
+
+```
+ You ──prompt──► Claude (cloud)
+                   │  decides: search → stats → transcripts → summarize
+                   ▼  MCP over HTTPS  (POST /mcp)
+              ngrok tunnel ──► your PC :8080
+                                 │
+                                 ▼  src/app.js (Express)
+                      1. CORS headers (the browser-based client needs them)
+                      2. optional bearer-token check (MCP_AUTH_TOKEN)
+                      3. builds a fresh MCP server + transport for THIS request (stateless)
+                      4. runs the tool the caller asked for
+                                 │
+                 ┌───────────────┴────────────────┐
+                 ▼                                ▼
+        src/lib/youtube.js                src/lib/transcripts.js
+   YouTube Data API v3 (needs key)     youtube-transcript → public caption endpoint
+   search, details, uploads, captions   English first; falls back to another language
+   records quota → .quota-usage.json    and flags it `needsTranslation: true`
+                 └───────────────┬────────────────┘
+                                 ▼  JSON text result, back the same way
+ You ◄──summary / Artifact / PDF── Claude writes the answer from the results
+```
+
+Step by step, for a request like *"summarize this week's videos about X"*:
+
+1. **You** ask Claude in the conversation (with the connector enabled).
+2. **Claude** follows the `video-digest` skill (`skills/video-digest/SKILL.md`): check quota (`get_quota_status`),
+   search **once** (`search_videos`, the expensive call), optionally add view counts (`get_video_details`), then fetch
+   transcripts in batches of 10–15 (`get_transcripts_bulk`), summarizing each batch before asking for the next.
+3. **Each tool call** is an HTTPS request to your tunnel URL. ngrok forwards it to port 8080 on your PC, where
+   `src/app.js` handles it as described in the diagram and returns a JSON result.
+4. **Claude** reads the results, writes the summaries (translating any `needsTranslation` transcript to English),
+   groups the videos by category, and delivers the digest as chat text, an Artifact page or a PDF.
+5. **Gaps are reported**: videos with no captions get a title/description-only summary and are counted separately.
+
+What keeps it running: `npm run watch` (`scripts/watchdog.mjs`) starts the server and ngrok and restarts either one
+if it crashes; the server logs stray errors instead of exiting; `npm run verify` checks that a running server (local
+or through the tunnel) answers correctly; `npm test` runs the automated tests.
+
+### B. Local digest CLI (no Claude connector needed)
+
+```
+npm run digest -- "topic" --days 7 --max 100
+   scripts/digest.mjs: search → stats → transcripts          ──►  digest-<topic>-<date>.json
+   Claude (or you) reads the JSON and writes summaries.json  ──►  { "<videoId>": "summary" }
+   scripts/render-digest.mjs  ──► interactive HTML page
+   scripts/render-pdf.mjs     ──► PDF
+```
+
+### C. A whole channel's transcripts into Word documents
+
+```
+node scripts/channel-transcripts.mjs @handle transcripts.json
+   1. resolve the @handle to a channel                  (channels.list, 1 quota unit)
+   2. list every upload                                 (playlistItems, 1 unit per 50 videos)
+   3. fetch dates / views / duration                    (videos.list, 1 unit per 50)
+   4. fetch each English transcript one at a time with a small random delay, retrying once;
+      progress is saved every few videos, so an interrupted run resumes where it stopped
+node scripts/build-transcripts-docx.mjs transcripts.json transcripts.docx     ──► transcripts as Word
+   (optional) Claude writes summaries.json from the transcripts
+node scripts/build-summary-docx.mjs transcripts.json summaries.json summaries.docx   ──► summaries as Word
+```
+
+To cover only some videos (for example one game or season), filter the `videos` array in `transcripts.json` first;
+both builders only include what is in the file.
+
+### Where state lives
+
+| File | What it holds | Committed? |
+|---|---|---|
+| `.env` | `YOUTUBE_API_KEY` (and optional `MCP_AUTH_TOKEN`, `PORT`) | No (gitignored) |
+| `.quota-usage.json` | Today's YouTube quota usage, resets at midnight Pacific Time; shared by the server and the CLIs | No |
+| `logs/watchdog.log` | Start / crash / restart history of the server and tunnel | No |
+| `digest-*.json`, `transcripts-*.json`, `*.docx` | Generated reports and documents | No |
+
 ## What it gives Claude
 
 - `search_videos` — search by keyword, optional date range, sort order (relevance/date/viewCount). Supports up to 100 results per call via automatic pagination.
@@ -205,3 +300,20 @@ In Claude (claude.ai, Desktop, or Cowork):
 Once enabled, your `video-research` skill (or any conversation) can call these tools directly instead of relying purely on browsing — ask Claude to use them, or reference them explicitly if it doesn't pick them up automatically:
 
 > "Use the youtube-mcp-server tools to search for videos on [topic] published in [date range], then get view counts for the results."
+
+## Channel transcripts to Word documents
+
+Three scripts download every upload of a channel and turn it into Word files (see "How it works, end to end", path C).
+They use the YouTube Data API (about 1 quota unit per 50 videos listed) and the same unofficial caption endpoint as
+the server, so run them from a residential connection. English captions are requested by default (`--lang=xx` to
+change it).
+
+```bash
+node scripts/channel-transcripts.mjs @channelhandle transcripts.json     # resumable; saves progress as it goes
+node scripts/build-transcripts-docx.mjs transcripts.json transcripts.docx
+node scripts/build-summary-docx.mjs transcripts.json summaries.json summaries.docx --overview=overview.json
+```
+
+`summaries.json` is `[{ "videoId", "summary", "keyPoints": [] }]` (one entry per video) and the optional
+`overview.json` is `{ "intro", "themes": [{ "heading", "text" }] }`. Both builders accept `--title="..."` and
+`--oldest-first`. Generated JSON and `.docx` files are gitignored.

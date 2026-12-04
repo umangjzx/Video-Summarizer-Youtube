@@ -7,3 +7,10 @@ digest-*.json
 digest-*.html
 logs/
 .quota-usage.json
+
+# local channel-transcript work (generated; may contain third-party content)
+transcripts-*.json
+summaries-*.json
+overview-*.json
+override-selection.json
+*.docx
