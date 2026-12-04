@@ -8,7 +8,7 @@
 // Usage: node scripts/watchdog.mjs
 // Stop with Ctrl+C (stops both children cleanly).
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,7 +71,15 @@ function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   log("Shutting down (Ctrl+C) — stopping server and tunnel...");
-  for (const child of children) child.kill();
+  // shell:true means child.kill() only kills cmd.exe on Windows and orphans node/ngrok
+  // (which then keep port 8080 busy and make the next start crash). Kill the whole tree.
+  for (const child of children) {
+    if (process.platform === "win32" && child.pid) {
+      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    } else {
+      child.kill();
+    }
+  }
   setTimeout(() => process.exit(0), 500);
 }
 

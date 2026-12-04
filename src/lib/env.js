@@ -1,9 +1,12 @@
 import { config as loadEnv } from "dotenv";
 import fs from "fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 
-// Supports both `.env` (standard) and the older `main.env` this project started with,
-// so existing local setups keep working without renaming anything.
-const envPath = fs.existsSync(".env") ? ".env" : fs.existsSync("main.env") ? "main.env" : undefined;
+// Resolve relative to the project root (not the current directory) so it works no matter
+// where the process is launched from. Supports both `.env` and the older `main.env`.
+const rootDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const envPath = [join(rootDir, ".env"), join(rootDir, "main.env")].find((p) => fs.existsSync(p));
 if (envPath) loadEnv({ path: envPath, quiet: true });
 
 export function requireApiKey() {

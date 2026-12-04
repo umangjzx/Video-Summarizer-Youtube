@@ -205,3 +205,19 @@ In Claude (claude.ai, Desktop, or Cowork):
 Once enabled, your `video-research` skill (or any conversation) can call these tools directly instead of relying purely on browsing — ask Claude to use them, or reference them explicitly if it doesn't pick them up automatically:
 
 > "Use the youtube-mcp-server tools to search for videos on [topic] published in [date range], then get view counts for the results."
+
+## Channel transcripts to Word documents
+
+Three scripts download every upload of a channel and turn it into Word files. They use the YouTube Data API
+(about 1 quota unit per 50 videos listed) and the same unofficial caption endpoint as the server, so run them
+from a residential connection. English captions are requested by default (`--lang=xx` to change it).
+
+```bash
+node scripts/channel-transcripts.mjs @channelhandle transcripts.json     # resumable; saves progress as it goes
+node scripts/build-transcripts-docx.mjs transcripts.json transcripts.docx
+node scripts/build-summary-docx.mjs transcripts.json summaries.json summaries.docx --overview=overview.json
+```
+
+`summaries.json` is `[{ "videoId", "summary", "keyPoints": [] }]` (one entry per video) and the optional
+`overview.json` is `{ "intro", "themes": [{ "heading", "text" }] }`. Both builders accept `--title="..."` and
+`--oldest-first`. Generated JSON and `.docx` files are gitignored.
